@@ -193,7 +193,7 @@
                 const car = await requestApi("/api/cars", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify(carDataFromForm(createForm))
+                    body: JSON.stringify(carDataFromForm(createForm)),
                 });
                 createForm.reset();
                 carResult.textContent = `Машина №${car.id} создана.`;
