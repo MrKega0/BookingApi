@@ -14,3 +14,10 @@ async def index(request: Request):
     return templates.TemplateResponse(
         request=request, name="index.html", context={"title": "Главная страница"}
     )
+
+
+@router.get("/admin")
+async def admin(request: Request):
+    return templates.TemplateResponse(
+        request=request, name="admin.html", context={"title": "Админка"}
+    )
