@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ title }}</title>
+    <style>
+        body { font-family: sans-serif; max-width: 1000px; margin: 32px auto; padding: 0 16px; }
+        form { display: grid; gap: 12px; max-width: 400px; }
+        label { display: grid; gap: 4px; }
+        label:has(input[type="checkbox"]) { display: block; }
+        input, select, button { font: inherit; padding: 6px; }
+        table { border-collapse: collapse; width: 100%; margin-top: 16px; }
+        th, td { padding: 10px; text-align: left; border-bottom: 1px solid #ccc; }
+        td button { margin: 2px; }
+        dialog { width: min(400px, 85vw); border: 1px solid #888; border-radius: 8px; padding: 24px; }
+        dialog::backdrop { background: #0006; }
+        [role="status"] { min-height: 24px; }
+    </style>
+</head>
+<body>
+    <a href="/">Главная страница</a>
+    <h1>{{ title }}</h1>
+    <section>
+        <h2>Создать машину</h2>
+        <form id="create-car-form">
+            <label>Марка <input name="brand" required></label>
+            <label>Модель <input name="model" required></label>
+            <label>Год <input name="year" type="number" min="1" required></label>
+            <label>Цена за сутки <input name="price_per_day" type="number" min="0" required></label>
+            <label><input name="is_available" type="checkbox" checked> Доступна</label>
+            <button type="submit">Создать</button>
+        </form>
+    </section>
+    <p id="car-result" role="status"></p>
+    <section>
+        <h2>Машины</h2>
+        <p id="cars-state" role="status"></p>
+        <table>
+            <thead><tr><th>ID</th><th>Марка</th><th>Модель</th><th>Год</th><th>Цена за сутки</th><th>Доступна</th><th>Действия</th></tr></thead>
+            <tbody id="cars-list"></tbody>
+        </table>
+    </section>
+
+    <section>
+        <h2>Бронирования</h2>
+        <p id="bookings-state" role="status"></p>
+        <p id="booking-result" role="status"></p>
+        <table>
+            <thead><tr><th>Номер</th><th>ID машины</th><th>Начало</th><th>Окончание</th><th>Статус</th><th>Действия</th></tr></thead>
+            <tbody id="bookings-list"></tbody>
+        </table>
+    </section>
+
+    <dialog id="booking-dialog" aria-labelledby="booking-title">
+        <h2 id="booking-title">Бронирование</h2>
+        <dl id="booking-details"></dl>
+        <form id="booking-status-form">
+            <label>Статус
+                <select name="status">
+                    <option value="active">active</option>
+                    <option value="cancelled">cancelled</option>
+                </select>
+            </label>
+            <p id="booking-dialog-result" role="status"></p>
+            <button type="submit">Сохранить статус</button>
+            <button type="button" id="close-booking-dialog">Закрыть</button>
+        </form>
+    </dialog>
+
+    <dialog id="edit-car-dialog" aria-labelledby="edit-car-title">
+        <h2 id="edit-car-title">Изменить машину</h2>
+        <form id="edit-car-form">
+            <label>Марка <input name="brand" required></label>
+            <label>Модель <input name="model" required></label>
+            <label>Год <input name="year" type="number" min="1" required></label>
+            <label>Цена за сутки <input name="price_per_day" type="number" min="0" required></label>
+            <label><input name="is_available" type="checkbox"> Доступна</label>
+            <p id="edit-car-result" role="status"></p>
+            <button type="submit">Сохранить</button>
+            <button type="button" id="close-edit-dialog">Отмена</button>
+        </form>
+    </dialog>
+
+    <script>
+        const createForm = document.getElementById("create-car-form");
+        const editForm = document.getElementById("edit-car-form");
+        const editDialog = document.getElementById("edit-car-dialog");
+        const carResult = document.getElementById("car-result");
+        const editResult = document.getElementById("edit-car-result");
+        const carsState = document.getElementById("cars-state");
+        const carsList = document.getElementById("cars-list");
+        const bookingsList = document.getElementById("bookings-list");
+        const bookingsState = document.getElementById("bookings-state");
+        const bookingResult = document.getElementById("booking-result");
+        const bookingDialog = document.getElementById("booking-dialog");
+        const bookingStatusForm = document.getElementById("booking-status-form");
+        const bookingDialogResult = document.getElementById("booking-dialog-result");
+        let editingCarId = null;
+        let selectedBookingId = null;
+
+        async function requestApi(url, options = {}) {
+            const response = await fetch(url, options);
+            if (!response.ok) {
+                let message = `Ошибка сервера (HTTP ${response.status}).`;
+                try {
+                    const error = await response.json();
+                    if (typeof error.detail === "string") {
+                        message = error.detail;
+                    } else if (Array.isArray(error.detail)) {
+                        message = error.detail.map(item => `${item.loc.join(".")}: ${item.msg}`).join("; ");
+                    }
+                } catch { /* Сервер может вернуть ошибку без JSON. */ }
+                throw new Error(message);
+            }
+            if (response.status === 204) return null;
+            return response.json();
+        }
+
+        function carDataFromForm(form) {
+            const data = new FormData(form);
+            return {
+                brand: data.get("brand").trim(),
+                model: data.get("model").trim(),
+                year: Number(data.get("year")),
+                price_per_day: Number(data.get("price_per_day")),
+                is_available: data.has("is_available")
+            };
+        }
+
+        async function loadCars() {
+            carsState.textContent = "Загрузка машин…";
+            try {
+                const cars = await requestApi("/api/cars");
+                const rows = cars.map(car => {
+                    const row = document.createElement("tr");
+                    for (const value of [car.id, car.brand, car.model, car.year, car.price_per_day, car.is_available ? "Да" : "Нет"]) {
+                        const cell = document.createElement("td");
+                        cell.textContent = value;
+                        row.appendChild(cell);
+                    }
+                    const actions = document.createElement("td");
+                    const editButton = document.createElement("button");
+                    editButton.textContent = "Изменить";
+                    editButton.addEventListener("click", async () => {
+                        editButton.disabled = true;
+                        try {
+                            const currentCar = await requestApi(`/api/cars/${car.id}`);
+                            editingCarId = currentCar.id;
+                            for (const name of ["brand", "model", "year", "price_per_day"]) {
+                                editForm.elements.namedItem(name).value = currentCar[name];
+                            }
+                            editForm.elements.namedItem("is_available").checked = currentCar.is_available;
+                            editResult.textContent = "";
+                            editDialog.showModal();
+                        } catch (error) {
+                            carResult.textContent = error.message;
+                        } finally {
+                            editButton.disabled = false;
+                        }
+                    });
+                    const deleteButton = document.createElement("button");
+                    deleteButton.textContent = "Удалить";
+                    deleteButton.addEventListener("click", async () => {
+                        deleteButton.disabled = true;
+                        try {
+                            await requestApi(`/api/cars/${car.id}`, { method: "DELETE" });
+                            carResult.textContent = `Машина №${car.id} удалена.`;
+                            await loadCars();
+                        } catch (error) {
+                            carResult.textContent = error.message;
+                        } finally {
+                            deleteButton.disabled = false;
+                        }
+                    });
+                    actions.append(editButton, deleteButton);
+                    row.appendChild(actions);
+                    return row;
+                });
+                carsList.replaceChildren(...rows);
+                carsState.textContent = cars.length ? "" : "Машин пока нет.";
+            } catch (error) {
+                carsState.textContent = `Не удалось загрузить машины. ${error.message}`;
+            }
+        }
+
+        createForm.addEventListener("submit", async event => {
+            event.preventDefault();
+            const button = createForm.querySelector('button[type="submit"]');
+            button.disabled = true;
+            carResult.textContent = "";
+            try {
+                const car = await requestApi("/api/cars", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(carDataFromForm(createForm))
+                });
+                createForm.reset();
+                carResult.textContent = `Машина №${car.id} создана.`;
+                await loadCars();
+            } catch (error) {
+                carResult.textContent = error.message;
+            } finally {
+                button.disabled = false;
+            }
+        });
+
+        editForm.addEventListener("submit", async event => {
+            event.preventDefault();
+            const button = editForm.querySelector('button[type="submit"]');
+            button.disabled = true;
+            editResult.textContent = "";
+            try {
+                await requestApi(`/api/cars/${editingCarId}`, {
+                    method: "PATCH",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(carDataFromForm(editForm))
+                });
+                editDialog.close();
+                carResult.textContent = `Машина №${editingCarId} обновлена.`;
+                await loadCars();
+            } catch (error) {
+                editResult.textContent = error.message;
+            } finally {
+                button.disabled = false;
+            }
+        });
+
+        document.getElementById("close-edit-dialog").addEventListener("click", () => editDialog.close());
+
+        async function loadBookings() {
+            bookingsState.textContent = "Загрузка бронирований…";
+            try {
+                const bookings = await requestApi("/api/bookings");
+                const rows = bookings.map(booking => {
+                    const row = document.createElement("tr");
+                    for (const value of [booking.id, booking.car_id, booking.date_from, booking.date_to, booking.status]) {
+                        const cell = document.createElement("td");
+                        cell.textContent = value;
+                        row.appendChild(cell);
+                    }
+                    const actions = document.createElement("td");
+                    const viewButton = document.createElement("button");
+                    viewButton.textContent = "Просмотр";
+                    viewButton.addEventListener("click", async () => {
+                        viewButton.disabled = true;
+                        try {
+                            const currentBooking = await requestApi(`/api/bookings/${booking.id}`);
+                            selectedBookingId = currentBooking.id;
+                            document.getElementById("booking-title").textContent = `Бронирование №${currentBooking.id}`;
+                            const details = document.getElementById("booking-details");
+                            details.replaceChildren();
+                            for (const [label, value] of [
+                                ["ID машины", currentBooking.car_id],
+                                ["Имя клиента", currentBooking.customer_name],
+                                ["Телефон", currentBooking.customer_phone],
+                                ["Начало", currentBooking.date_from],
+                                ["Окончание", currentBooking.date_to]
+                            ]) {
+                                const term = document.createElement("dt");
+                                term.textContent = label;
+                                const description = document.createElement("dd");
+                                description.textContent = value;
+                                details.append(term, description);
+                            }
+                            bookingStatusForm.elements.namedItem("status").value = currentBooking.status;
+                            bookingDialogResult.textContent = "";
+                            bookingDialog.showModal();
+                        } catch (error) {
+                            bookingResult.textContent = error.message;
+                        } finally {
+                            viewButton.disabled = false;
+                        }
+                    });
+                    const deleteButton = document.createElement("button");
+                    deleteButton.textContent = "Удалить";
+                    deleteButton.addEventListener("click", async () => {
+                        deleteButton.disabled = true;
+                        try {
+                            await requestApi(`/api/bookings/${booking.id}`, { method: "DELETE" });
+                            bookingResult.textContent = `Бронирование №${booking.id} удалено.`;
+                            await loadBookings();
+                        } catch (error) {
+                            bookingResult.textContent = error.message;
+                        } finally {
+                            deleteButton.disabled = false;
+                        }
+                    });
+                    actions.append(viewButton, deleteButton);
+                    row.appendChild(actions);
+                    return row;
+                });
+                bookingsList.replaceChildren(...rows);
+                bookingsState.textContent = bookings.length ? "" : "Бронирований пока нет.";
+            } catch (error) {
+                bookingsState.textContent = `Не удалось загрузить бронирования. ${error.message}`;
+            }
+        }
+
+        bookingStatusForm.addEventListener("submit", async event => {
+            event.preventDefault();
+            const button = bookingStatusForm.querySelector('button[type="submit"]');
+            button.disabled = true;
+            bookingDialogResult.textContent = "";
+            try {
+                const status = bookingStatusForm.elements.namedItem("status").value;
+                await requestApi(`/api/bookings/${selectedBookingId}`, {
+                    method: "PUT",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ status })
+                });
+                bookingDialog.close();
+                bookingResult.textContent = `Статус бронирования №${selectedBookingId} обновлён.`;
+                await loadBookings();
+            } catch (error) {
+                bookingDialogResult.textContent = error.message;
+            } finally {
+                button.disabled = false;
+            }
+        });
+
+        document.getElementById("close-booking-dialog").addEventListener("click", () => bookingDialog.close());
+        loadCars();
+        loadBookings();
+    </script>
+</body>
+</html>
